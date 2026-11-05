@@ -4,7 +4,6 @@ import time
 import random
 import signal
 import requests
-import xmlrpc.client
 
 import cloudscraper
 from bs4 import BeautifulSoup
@@ -28,7 +27,7 @@ signal.alarm(480)
 # CONFIG
 # ==============================
 
-WP_XMLRPC = "https://grabfixedmatch.com/xmlrpc.php"
+WP_API = "https://grabfixedmatch.com/wp-json/wp/v2"
 SOURCE_URL = "https://www.tips180.com/"
 
 USERNAME = os.environ.get("WP_USERNAME")
@@ -423,42 +422,75 @@ Useful Links:
 """
 
 # ==============================
-# CREATE POST (XML-RPC)
+# CREATE POST (REST API)
 # ==============================
 
-class BrowserTransport(xmlrpc.client.SafeTransport):
-    user_agent = BROWSER_UA
-
-
-post_data = {
-    "title": f"Soccer predictions today, {formatted_date}",
-    "description": post_html,
-    "categories": ["Football Predictions"],
+WP_HEADERS = {
+    "User-Agent": BROWSER_UA,
+    "Accept": "application/json",
+    "Referer": "https://grabfixedmatch.com/",
 }
+
+
+def get_category_id(name):
+    """Look up a category ID by name (REST API needs IDs, not names)."""
+    try:
+        r = scraper.get(
+            f"{WP_API}/categories",
+            params={"search": name, "per_page": 20},
+            auth=(USERNAME, PASSWORD),
+            headers=WP_HEADERS,
+            timeout=30,
+        )
+        if r.status_code != 200:
+            print(f"⚠️ Category lookup failed: {r.status_code} {r.text[:200]}")
+            return None
+
+        for c in r.json():
+            if c.get("name", "").lower() == name.lower():
+                return c["id"]
+
+        print(f"⚠️ Category '{name}' not found; posting without a category")
+    except Exception as e:
+        print(f"⚠️ Category lookup failed: {e}")
+
+    return None
+
+
+payload = {
+    "title": f"Soccer predictions today, {formatted_date}",
+    "content": post_html,
+    "status": "publish",
+}
+
+cat_id = get_category_id("Football Predictions")
+if cat_id:
+    payload["categories"] = [cat_id]
 
 post_id = None
 
 for attempt in range(1, 4):
     try:
-        wp_client = xmlrpc.client.ServerProxy(
-            WP_XMLRPC, transport=BrowserTransport()
+        r = scraper.post(
+            f"{WP_API}/posts",
+            json=payload,
+            auth=(USERNAME, PASSWORD),
+            headers=WP_HEADERS,
+            timeout=60,
         )
 
-        post_id = wp_client.metaWeblog.newPost(
-            "",
-            USERNAME,
-            PASSWORD,
-            post_data,
-            True
-        )
+        if r.status_code in (200, 201):
+            post_id = r.json()["id"]
+            print(f"✅ Post created successfully! ID: {post_id}")
+            break
 
-        print(f"✅ Post created successfully! ID: {post_id}")
-        break
+        print(f"⚠️ Post attempt {attempt} failed: {r.status_code} {r.text[:300]}")
 
     except Exception as e:
         print(f"⚠️ Post attempt {attempt} failed: {e}")
-        if attempt < 3:
-            time.sleep(10 * attempt)
+
+    if attempt < 3:
+        time.sleep(10 * attempt)
 
 if post_id is None:
     print("❌ Failed to create post after retries")
