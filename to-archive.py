@@ -16,6 +16,7 @@ app_password = os.environ.get("WP_APP_PASSWORD")
 SCRAPER_API_KEY = os.environ.get("SCRAPER_API_KEY")  # e.g. ScraperAPI key
 PROXY_URL = os.environ.get("PROXY_URL")              # e.g. http://user:pass@host:port
 SCRAPER_RENDER = os.environ.get("SCRAPER_RENDER", "false")  # "true" if the page needs JS
+SCRAPER_EXTRA = os.environ.get("SCRAPER_EXTRA", "")  # e.g. "premium=true" or "ultra_premium=true"
 
 # Create cloudscraper session (used for direct / proxy mode)
 scraper = cloudscraper.create_scraper(
@@ -30,15 +31,15 @@ scraper = cloudscraper.create_scraper(
 def fetch_once(url):
     """Make one request using whichever mode is configured."""
     if SCRAPER_API_KEY:
-        return requests.get(
-            "https://api.scraperapi.com/",
-            params={
-                "api_key": SCRAPER_API_KEY,
-                "url": url,
-                "render": SCRAPER_RENDER,
-            },
-            timeout=90,
-        )
+        params = {
+            "api_key": SCRAPER_API_KEY,
+            "url": url,
+            "render": SCRAPER_RENDER,
+        }
+        for pair in filter(None, SCRAPER_EXTRA.split("&")):
+            k, _, v = pair.partition("=")
+            params[k] = v
+        return requests.get("https://api.scraperapi.com/", params=params, timeout=90)
 
     proxies = {"http": PROXY_URL, "https": PROXY_URL} if PROXY_URL else None
     # No custom headers: let cloudscraper send its own consistent Chrome headers
