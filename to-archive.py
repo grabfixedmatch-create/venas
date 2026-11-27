@@ -1,7 +1,6 @@
 import requests
 import os
 import time
-import re
 import random
 from bs4 import BeautifulSoup
 from datetime import datetime, timedelta
@@ -13,7 +12,12 @@ post_id = 397
 username = os.environ.get("WP_USERNAME")
 app_password = os.environ.get("WP_APP_PASSWORD")
 
-# Create cloudscraper session
+# Optional: set one of these as GitHub secrets to get past the 403 block
+SCRAPER_API_KEY = os.environ.get("SCRAPER_API_KEY")  # e.g. ScraperAPI key
+PROXY_URL = os.environ.get("PROXY_URL")              # e.g. http://user:pass@host:port
+SCRAPER_RENDER = os.environ.get("SCRAPER_RENDER", "false")  # "true" if the page needs JS
+
+# Create cloudscraper session (used for direct / proxy mode)
 scraper = cloudscraper.create_scraper(
     browser={
         "browser": "chrome",
@@ -22,28 +26,55 @@ scraper = cloudscraper.create_scraper(
     }
 )
 
+
+def fetch_once(url):
+    """Make one request using whichever mode is configured."""
+    if SCRAPER_API_KEY:
+        return requests.get(
+            "https://api.scraperapi.com/",
+            params={
+                "api_key": SCRAPER_API_KEY,
+                "url": url,
+                "render": SCRAPER_RENDER,
+            },
+            timeout=90,
+        )
+
+    proxies = {"http": PROXY_URL, "https": PROXY_URL} if PROXY_URL else None
+    # No custom headers: let cloudscraper send its own consistent Chrome headers
+    return scraper.get(url, proxies=proxies, timeout=30)
+
+
 def fetch_with_retries(url, retries=5, delay=5):
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
-        "Accept-Language": "en-US,en;q=0.9",
-        "Referer": "https://www.google.com/"
-    }
+    if SCRAPER_API_KEY:
+        print("ℹ️ Mode: scraping API")
+    elif PROXY_URL:
+        print("ℹ️ Mode: proxy")
+    else:
+        print("ℹ️ Mode: direct (likely to be blocked on GitHub-hosted runners)")
 
     for i in range(retries):
         try:
-            response = scraper.get(url, headers=headers, timeout=30)
+            response = fetch_once(url)
 
             if response.status_code == 200 and "table-data__table" in response.text:
                 return response
 
-            print(f"⚠️ Attempt {i+1} failed (status {response.status_code})")
+            snippet = response.text[:200].replace("\n", " ")
+            if response.status_code == 200:
+                print(f"⚠️ Attempt {i+1}: status 200 but results table not found "
+                      f"(block page or layout change?). Body starts: {snippet}")
+            else:
+                print(f"⚠️ Attempt {i+1} failed (status {response.status_code}). "
+                      f"Body starts: {snippet}")
 
         except Exception as e:
             print(f"⚠️ Attempt {i+1} error: {e}")
 
-        sleep_time = delay + random.uniform(1, 3)
-        print(f"⏳ Retrying in {round(sleep_time, 2)} sec...")
-        time.sleep(sleep_time)
+        if i < retries - 1:
+            sleep_time = delay + random.uniform(1, 3)
+            print(f"⏳ Retrying in {round(sleep_time, 2)} sec...")
+            time.sleep(sleep_time)
 
     raise Exception("❌ Failed to fetch data after retries")
 
@@ -112,7 +143,7 @@ print("Matches:", matches)
 valid_matches = []
 
 for m in matches:
-    if not m["score"] or not m["winner_odd"]:
+    if not m["game"] or not m["score"] or not m["winner_odd"]:
         continue
 
     try:
@@ -211,3 +242,4 @@ if response.status_code in [200, 201]:
 else:
     print("❌ Failed to update post:", response.status_code)
     print(response.text)
+    raise SystemExit(1)
